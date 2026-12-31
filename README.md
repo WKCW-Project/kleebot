@@ -32,7 +32,7 @@ Fill in `.env`:
 | `POLL_INTERVAL` | no | Seconds between checks (default `60`, minimum `10`) |
 | `POST_EXISTING` | no | `1` = also post existing source posts on first run |
 | `SHOW_SOURCE` | no | `1` = append a "Source" link to each post |
-| `LINK_WITH_URL` | no | `1` = show links as `Download (https://...)`; `0` = normal hyperlink |
+| `LINK_WITH_URL` | no | `0` = link label is clickable and URL is hidden (default); `1` = show links as `Download (https://...)` |
 | `REPLACE_CHANNELS` | no | Replace mentions/links, format `@old=@new,@old2=@new2` |
 | `DEDUPE_TARGET` | no | `1` = skip a post if its Download link already exists in your channel |
 | `TARGET_PREVIEW` | no | Public username of your channel for dedupe if `TARGET_CHAT` is `-100...` |
