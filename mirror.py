@@ -60,6 +60,8 @@ class Config:
     dedupe_channel: str
     link_with_url: bool
     replace_channels: dict[str, str]
+    sticker: str
+    sticker_delay: int
     db_path: str
     bot_token: str
     target_chat: str
@@ -159,6 +161,12 @@ def load_config(need_bot: bool = True) -> Config:
             raise ValueError(f"Invalid REPLACE_CHANNELS entry: '{item}'")
         replace_channels[old_user] = new_user
 
+    sticker = os.getenv("STICKER_ID", "").strip()
+    try:
+        sticker_delay = max(0, int(os.getenv("STICKER_DELAY", "30")))
+    except ValueError:
+        raise ValueError("STICKER_DELAY must be a number of seconds (minimum 0).") from None
+
     return Config(
         sources=sources,
         keywords=keywords,
@@ -169,6 +177,8 @@ def load_config(need_bot: bool = True) -> Config:
         dedupe_channel=dedupe_channel,
         link_with_url=env_flag("LINK_WITH_URL", False),
         replace_channels=replace_channels,
+        sticker=sticker,
+        sticker_delay=sticker_delay,
         db_path=os.getenv("DB_PATH", "").strip() or DEFAULT_DB,
         bot_token=bot_token,
         target_chat=target_chat,
@@ -547,6 +557,14 @@ class Bot:
             data["parse_mode"] = "HTML"
         return self.call("sendPhoto", payload=data, files=files)
 
+    def send_sticker(self, chat_id: str, sticker: str):
+        if os.path.isfile(sticker):
+            with open(sticker, "rb") as handle:
+                content = handle.read()
+            files = {"sticker": (os.path.basename(sticker), content)}
+            return self.call("sendSticker", payload={"chat_id": chat_id}, files=files)
+        return self.call("sendSticker", payload={"chat_id": chat_id, "sticker": sticker})
+
     def edit_text(self, chat_id: str, message_id: int, text: str):
         return self.call(
             "editMessageText",
@@ -817,6 +835,9 @@ def sync_channel(cfg: Config, bot: Bot, conn: sqlite3.Connection, channel: str) 
     def is_unpublished(row) -> bool:
         return row is None or row["target_kind"] in UNPUBLISHED_KINDS
 
+    # First-run batches (POST_EXISTING=1) are posted without sticker/delay.
+    is_backfill = known == 0
+
     posted = edited = skipped = 0
     for post in posts:
         row = get_state(conn, channel, post.msg_id)
@@ -847,6 +868,21 @@ def sync_channel(cfg: Config, bot: Bot, conn: sqlite3.Connection, channel: str) 
                         post.source_channel, post.msg_id, cfg.dedupe_channel, dup.msg_id,
                     )
                     continue
+            if cfg.sticker and not is_backfill:
+                try:
+                    bot.send_sticker(cfg.target_chat, cfg.sticker)
+                except (TelegramError, requests.RequestException) as exc:
+                    log.warning(
+                        "Failed to send sticker for %s/%s (%s); posting without delay.",
+                        post.source_channel, post.msg_id, exc,
+                    )
+                else:
+                    log.info(
+                        "Sticker sent for %s/%s; waiting %ss before posting.",
+                        post.source_channel, post.msg_id, cfg.sticker_delay,
+                    )
+                    if cfg.sticker_delay > 0:
+                        time.sleep(cfg.sticker_delay)
             kind, target_id, extra = publish_post(cfg, bot, post)
             save_post(conn, post, kind, cfg.target_chat, target_id, extra)
             posted += 1
@@ -902,6 +938,48 @@ def cmd_check(cfg: Config, limit: int) -> int:
     return 0
 
 
+def cmd_sticker_pack(bot: Bot, raw_name: str) -> int:
+    name = re.sub(r"^https?://", "", raw_name.strip(), flags=re.I)
+    name = re.sub(r"^(t\.me|telegram\.me)/addstickers/", "", name, flags=re.I)
+    name = name.split("?", 1)[0].strip("/")
+    try:
+        data = bot.call("getStickerSet", payload={"name": name})
+    except TelegramError as exc:
+        print(f"Failed to get sticker pack '{name}': {exc}")
+        return 1
+    stickers = data.get("stickers", [])
+    print(f"{data.get('title', name)} — {len(stickers)} stickers")
+    for idx, sticker in enumerate(stickers, 1):
+        print(
+            f"{idx:2d}. emoji={sticker.get('emoji', '-')} | "
+            f"file_id={sticker.get('file_id')}"
+        )
+    print("\nPut the file_id of your chosen sticker in .env:\nSTICKER_ID=<file_id>")
+    return 0
+
+
+def cmd_get_sticker(bot: Bot) -> int:
+    updates = bot.call(
+        "getUpdates",
+        payload={"limit": 100, "allowed_updates": '["message","channel_post"]'},
+    )
+    stickers = []
+    for update in updates:
+        for key in ("message", "channel_post", "edited_message", "edited_channel_post"):
+            payload = update.get(key)
+            if isinstance(payload, dict) and isinstance(payload.get("sticker"), dict):
+                stickers.append(payload["sticker"])
+    if not stickers:
+        print("No sticker found in recent updates.")
+        print("Send a sticker to the bot in a private chat (or post it in the target channel),")
+        print("then run `python3 mirror.py --get-sticker` again.")
+        return 1
+    sticker = stickers[-1]
+    print("emoji:", sticker.get("emoji", "-"), "| set:", sticker.get("set_name", "-"))
+    print("Put this line in .env:\nSTICKER_ID=" + str(sticker.get("file_id")))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Mirror a public Telegram channel to your own channel via a bot."
@@ -914,6 +992,14 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument(
         "--test", action="store_true",
         help="send a test message to the target channel and exit",
+    )
+    group.add_argument(
+        "--get-sticker", action="store_true",
+        help="print the file_id of the latest sticker sent to the bot, then exit",
+    )
+    parser.add_argument(
+        "--sticker-pack", metavar="NAME",
+        help="list sticker file_ids from a sticker pack (name or t.me/addstickers/ link), then exit",
     )
     parser.add_argument("--once", action="store_true", help="poll once and exit")
     parser.add_argument(
@@ -944,6 +1030,20 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     bot = Bot(cfg.bot_token)
+
+    if args.get_sticker:
+        try:
+            return cmd_get_sticker(bot)
+        except (TelegramError, requests.RequestException) as exc:
+            log.error("Failed to fetch updates: %s", exc)
+            return 1
+
+    if args.sticker_pack:
+        try:
+            return cmd_sticker_pack(bot, args.sticker_pack)
+        except requests.RequestException as exc:
+            log.error("Failed to fetch sticker pack: %s", exc)
+            return 1
 
     if args.test:
         try:

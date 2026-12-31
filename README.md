@@ -36,6 +36,8 @@ Fill in `.env`:
 | `REPLACE_CHANNELS` | no | Replace mentions/links, format `@old=@new,@old2=@new2` |
 | `DEDUPE_TARGET` | no | `1` = skip a post if its Download link already exists in your channel |
 | `TARGET_PREVIEW` | no | Public username of your channel for dedupe if `TARGET_CHAT` is `-100...` |
+| `STICKER_ID` | no | Sticker `file_id` sent to the target channel before each new post. Empty = disabled. Get it via `--get-sticker` or `--sticker-pack <name>` |
+| `STICKER_DELAY` | no | Seconds to wait after the sticker before posting (default `30`) |
 | `DB_PATH` | no | SQLite state file (default `mirror.db` in the script folder) |
 
 ## Usage
@@ -46,6 +48,13 @@ python3 mirror.py --check --limit 5
 
 # Verify the bot can post to your channel
 python3 mirror.py --test
+
+# Get the sticker file_id to use for STICKER_ID, method 1:
+# send a sticker to the bot privately (or post it in the target channel) first
+python3 mirror.py --get-sticker
+
+# Method 2: list all stickers and file_ids from a sticker pack
+python3 mirror.py --sticker-pack heybyben_by_fStikBot
 
 # Run one poll and exit (good for cron)
 python3 mirror.py --once
@@ -95,6 +104,9 @@ Or use cron every minute with `python3 mirror.py --once`.
   normalized (http/https, `www.`, trailing slash, `utm_*`/`usp` ignored).
 - Post edits are applied to posts sent by the bot. Manually posted duplicates
   are skipped and not updated when the source post changes.
+- Sticker: when a new post is detected, the bot sends the sticker to the target
+  channel first, waits `STICKER_DELAY` seconds, then posts the message. Edits
+  and first-run backfills (`POST_EXISTING=1`) do not send a sticker.
 - If you want to reset state, delete `mirror.db` and run again.
 - To troubleshoot: `--check` empty means wrong username/private channel/no web
   preview; `--test` fails means wrong token, wrong `TARGET_CHAT`, or bot is not
